@@ -1,0 +1,484 @@
+<?php
+session_start();
+require_once("../config/db.php");
+
+// Check if user is logged in (you should implement proper authentication)
+$is_admin = isset($_SESSION['admin_logged_in']) && $_SESSION['admin_logged_in'] === true;
+
+// Get the SDG number from URL parameter or default to 1
+$sdg_number = isset($_GET['sdg']) ? intval($_GET['sdg']) : 1;
+if ($sdg_number < 1 || $sdg_number > 17) $sdg_number = 1;
+
+// Fetch SDG from DB
+$stmt = $conn->prepare("SELECT * FROM sdg_pages WHERE sdg_number = ?");
+$stmt->execute([$sdg_number]);
+$sdg = $stmt->fetch(PDO::FETCH_ASSOC);
+
+$title = $sdg['title'] ?? 'No Poverty';
+$banner_image = (!empty($sdg['banner_image']) && file_exists("../public/images/".$sdg['banner_image']))
+    ? "/cutmodish/public/images/" . $sdg['banner_image']
+    : "/cutmodish/public/images/default-banner.png";
+$main_content = $sdg['main_content'] ?? "";
+
+// Sidebar and flow colors
+$happenings = [
+    "News", "Goal Setting", "Image Gallery", "Video Gallery", "Events Calendar",
+    "Newsletter", "Leaflet", "Media Book", "Our Latest News"
+];
+$glimpses = [
+    "8 Campuses in Odisha", "100 Skill Courses/Centers of Excellence",
+    "20 Outreach Centers in Rural Area", "27 Industry Sponsored Labs",
+    "2,000 Teaching & Non Teaching Staff", "8 Focused SDG", "20+ Patents", "20,000+ Students"
+];
+$glimpses_img = "/cutmodish/public/images/glimpses-group.png";
+$flow_colors = [
+    "#b8698d", "#d36a67", "#c6b171", "#e88451", "#8db368"
+];
+
+// Process form submission for admin
+$status_msg = "";
+if ($is_admin && $_SERVER['REQUEST_METHOD'] === 'POST') {
+    $title = $_POST['title'] ?? '';
+    $section_headings = $_POST['section_heading'] ?? [];
+    $section_contents = $_POST['section_content'] ?? [];
+    
+    // Build HTML content from sections
+    $section_html = '';
+    for ($i=0; $i<count($section_headings); $i++) {
+        $h = trim($section_headings[$i]);
+        $c = trim($section_contents[$i]);
+        if ($h !== '' || $c !== '') {
+            $section_html .= "<h2>".htmlspecialchars($h)."</h2><p>".nl2br(htmlspecialchars($c))."</p>";
+        }
+    }
+    
+    // Handle image upload
+    $img_field = $img_val = "";
+    if (!empty($_FILES['banner_image']['name'])) {
+        $img_name = "banner_{$sdg_number}_" . time() . "_" . basename($_FILES['banner_image']['name']);
+        $target = "../public/images/" . $img_name;
+        if (move_uploaded_file($_FILES['banner_image']['tmp_name'], $target)) {
+            $img_field = ", banner_image=?";
+            $img_val = $img_name;
+            $banner_image = "/cutmodish/public/images/" . $img_name;
+        } else {
+            $status_msg = "<div class='alert error'>Image upload failed.</div>";
+        }
+    }
+    
+    // Check if SDG already exists
+    $stmt = $conn->prepare("SELECT id FROM sdg_pages WHERE sdg_number=?");
+    $stmt->execute([$sdg_number]);
+    $curr = $stmt->fetch();
+    
+    if ($curr) {
+        // Update existing
+        if ($img_field) {
+            $stmt = $conn->prepare("UPDATE sdg_pages SET title=?, main_content=? $img_field WHERE sdg_number=?");
+            $stmt->execute([$title, $section_html, $img_val, $sdg_number]);
+        } else {
+            $stmt = $conn->prepare("UPDATE sdg_pages SET title=?, main_content=? WHERE sdg_number=?");
+            $stmt->execute([$title, $section_html, $sdg_number]);
+        }
+        $status_msg = "<div class='alert success'>Updated successfully!</div>";
+    } else {
+        // Insert new
+        $fields = "sdg_number, title, main_content" . ($img_field ? ", banner_image" : "");
+        $vals = "?, ?, ?" . ($img_field ? ", ?" : "");
+        $exec = [$sdg_number, $title, $section_html];
+        if ($img_field) $exec[] = $img_val;
+        
+        $stmt = $conn->prepare("INSERT INTO sdg_pages ($fields) VALUES ($vals)");
+        $stmt->execute($exec);
+        $status_msg = "<div class='alert success'>SDG created!</div>";
+    }
+    
+    // Reload the updated data
+    $stmt = $conn->prepare("SELECT * FROM sdg_pages WHERE sdg_number = ?");
+    $stmt->execute([$sdg_number]);
+    $sdg = $stmt->fetch(PDO::FETCH_ASSOC);
+    $main_content = $sdg['main_content'] ?? "";
+}
+
+// Parse sections from content for editing
+$sections = [];
+if ($main_content && preg_match_all('/<h2>(.*?)<\/h2>\s*<p>(.*?)<\/p>/si', $main_content, $matches, PREG_SET_ORDER)) {
+    foreach ($matches as $match) {
+        $sections[] = [
+            'heading' => trim(strip_tags($match[1])), // Remove any HTML tags from heading
+            'content' => trim(strip_tags($match[2], '<br><strong><em><a>')) // Allow some formatting
+        ];
+    }
+}
+if (empty($sections)) $sections = [['heading'=>'','content'=>'']];
+
+// SDG Navigation
+$sdg_titles = [
+    1 => "No Poverty",
+    2 => "Zero Hunger",
+    3 => "Good Health and Well-being",
+    4 => "Quality Education",
+    5 => "Gender Equality",
+    6 => "Clean Water and Sanitation",
+    7 => "Affordable and Clean Energy",
+    8 => "Decent Work and Economic Growth",
+    9 => "Industry, Innovation and Infrastructure",
+    10 => "Reduced Inequality",
+    11 => "Sustainable Cities and Communities",
+    12 => "Responsible Consumption and Production",
+    13 => "Climate Action",
+    14 => "Life Below Water",
+    15 => "Life on Land",
+    16 => "Peace, Justice and Strong Institutions",
+    17 => "Partnerships for the Goals"
+];
+?>
+<?php include_once("../includes/header.php"); ?>
+
+<style>
+body { background:#fcfcfe; }
+.sdg-main-wrap { max-width:1280px; margin:40px auto 45px; }
+.sdg-banner-block { border-radius:14px 14px 0 0; overflow:hidden; position:relative; }
+.sdg-banner-img { width:100%; height:170px; object-fit:cover; filter: brightness(0.80) saturate(0.98);}
+.sdg-banner-title { 
+    position: absolute; left: 0; right: 0; top: 50px; 
+    color: #fff; font-size:2.3rem; font-weight:700; 
+    letter-spacing:0.5px; text-align:center; 
+    text-shadow: 0 4px 36px #54338dcc, 1.5px 1.5px 1px #3e2856;
+}
+<?php if ($is_admin): ?>
+.sdg-banner-title input { 
+    background:rgba(255,255,255,0.28); border-radius:5px; border:none; 
+    font-size:1.09em; padding:4px 10px;color:#482264;font-weight:700;
+    text-align:center;width:75%; outline:none;
+}
+<?php endif; ?>
+.sdg-flow-strip { display:flex; width:100%; height:16px; }
+.sdg-flow-color { flex:1; }
+@media (max-width:700px) { 
+    .sdg-banner-title {font-size:1.27rem;top:30px;}
+    <?php if ($is_admin): ?>
+    .sdg-banner-title input{font-size:1em;width:98%;}
+    <?php endif; ?>
+}
+.sdg-box-main { 
+    display: flex; background: #fff; 
+    border-radius:0 0 14px 14px; box-shadow: 0 6px 38px #996db81c; 
+}
+@media (max-width:900px) { .sdg-box-main {flex-direction:column;} }
+.sdg-sidebar { 
+    flex:0 0 291px; max-width:291px; background:transparent; 
+    padding:24px 0 24px 18px;
+}
+.sdg-left-card { 
+    background: #ebe3fa; border-radius:9px; margin-bottom:21px; 
+    box-shadow:0 2px 12px #9d7cd90e; padding:18px 17px 20px 22px;
+}
+.happs-list, .glimpses-list { margin:0 0 0 8px;padding:0; }
+.happs-list li, .glimpses-list li { margin-bottom:8.5px; font-size:1.03rem; }
+.left-card-title { font-weight:700; color:#7748a6; font-size:1.1rem; margin-bottom:10px;}
+.glimpses-img-wrap {text-align:center; margin:18px 0 0 0;}
+.glimpses-img { max-width:96%; border-radius:8px; box-shadow:0 2px 12px #a576a819; }
+.sdg-content-main { flex:1; padding:34px 35px 30px 44px; min-width:0;}
+@media (max-width:900px) { 
+    .sdg-sidebar{max-width:100%;padding:19px 8vw;} 
+    .sdg-content-main{padding:20px 4vw;} 
+}
+.sdg-content-body { margin-top:8px; font-size:1.09rem; line-height:1.77; }
+.sdg-content-body h2, .sdg-content-body h3 { color:#702BA4; margin-top:22px;}
+.sdg-content-body a { color:#7c41c3; }
+
+/* Admin specific styles */
+.admin-controls {
+    background: #f8f5ff;
+    padding: 15px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+    border: 1px solid #e5d9f7;
+}
+.admin-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 15px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #e5d9f7;
+}
+.sdg-selector {
+    padding: 8px 15px;
+    border-radius: 5px;
+    border: 1px solid #c4a8e7;
+    background: white;
+    color: #5a287d;
+    font-weight: 600;
+}
+.admin-buttons {
+    display: flex;
+    gap: 10px;
+}
+.btn-admin {
+    padding: 8px 15px;
+    border-radius: 5px;
+    border: none;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+.btn-edit {
+    background: #8e4d8e;
+    color: white;
+}
+.btn-edit:hover {
+    background: #5b255e;
+}
+.btn-view {
+    background: #4d8e6c;
+    color: white;
+}
+.btn-view:hover {
+    background: #255e3d;
+}
+.btn-logout {
+    background: #8e4d4d;
+    color: white;
+}
+.btn-logout:hover {
+    background: #5e2525;
+}
+.image-upload-area {
+    background: #f1f0fa; 
+    border-radius:10px; 
+    padding:13px 14px 11px 14px; 
+    margin-bottom:21px;
+    position: absolute;
+    right: 23px;
+    top: 21px;
+}
+.img-preview { 
+    margin:6px 0 13px 0; 
+    text-align:center;
+}
+.img-preview img { 
+    max-width:88%; 
+    max-height:130px; 
+    border-radius:10px; 
+    box-shadow:0 2px 14px #743c8c12;
+}
+.alert {
+    padding: 10px 18px; 
+    margin-bottom: 17px; 
+    border-radius: 7px;
+}
+.success {background:#d4ecdc; color:#175145;}
+.error   {background:#ffe1e7; color:#ae294d;}
+input[type="text"], textarea {
+    width:100%; 
+    padding:11px 13px; 
+    border-radius:6px; 
+    border:1.2px solid #ccc;
+    margin-bottom:10px; 
+    font-size:1rem; 
+    background:#fbf8fc;
+}
+textarea {resize:vertical;}
+.section-block-edit { 
+    border:1.1px solid #ded5ee; 
+    background:#fefcff; 
+    border-radius:10px; 
+    margin-bottom:18px; 
+    padding:16px 14px 10px 14px; 
+    position:relative; 
+}
+.remove-btn { 
+    color:#8e4d8e; 
+    background:transparent; 
+    border:none; 
+    font-size:21px; 
+    font-weight:700; 
+    position:absolute; 
+    right:13px; 
+    top:8px; 
+    cursor:pointer;
+}
+.remove-btn:hover {color:#e02e79;text-shadow:0 2px 7px #e5dafb;}
+.section-label {margin-top:9px; color:#644086;font-weight:500;}
+.add-section-btn {
+    display:block;
+    margin:9px 0 14px 0; 
+    padding:11px 24px; 
+    background:#7e48be; 
+    color:#fff; 
+    border:none; 
+    border-radius:8px; 
+    font-size:1.11rem; 
+    cursor:pointer; 
+    font-weight:600;
+    transition:.16s;
+}
+.add-section-btn:hover { background:#cbace3; color:#472268;}
+.btn-save { 
+    background: #8e4d8e; 
+    color: #fff; 
+    border:none; 
+    border-radius:9px; 
+    padding:14px 38px; 
+    margin-top:21px;
+    font-size:1.14rem; 
+    font-weight:600; 
+    cursor:pointer;
+}
+.btn-save:hover { background: #5b255e;}
+</style>
+
+<div class="sdg-main-wrap">
+    <?php if ($is_admin): ?>
+    <div class="admin-controls">
+        <div class="admin-toolbar">
+            <select class="sdg-selector" onchange="location.href='?sdg='+this.value">
+                <?php foreach ($sdg_titles as $num => $sdg_title): ?>
+                <option value="<?php echo $num; ?>" <?php if($num == $sdg_number) echo 'selected'; ?>>
+                    SDG <?php echo $num; ?>: <?php echo $sdg_title; ?>
+                </option>
+                <?php endforeach; ?>
+            </select>
+            <div class="admin-buttons">
+                <a href="?sdg=<?php echo $sdg_number; ?>&edit=1" class="btn-admin btn-edit">Edit Mode</a>
+                <a href="?sdg=<?php echo $sdg_number; ?>" class="btn-admin btn-view">View Mode</a>
+                <a href="logout.php" class="btn-admin btn-logout">Logout</a>
+            </div>
+        </div>
+        <?php if (!empty($status_msg)) echo $status_msg; ?>
+    </div>
+    <?php endif; ?>
+    
+    <?php if ($is_admin && isset($_GET['edit'])): ?>
+    <!-- ADMIN EDIT MODE -->
+    <form method="POST" enctype="multipart/form-data" autocomplete="off">
+        <div class="sdg-banner-block">
+            <img class="sdg-banner-img" id="previewBanner" src="<?php echo htmlspecialchars($banner_image); ?>" alt="SDG Banner">
+            <div class="sdg-banner-title">
+                <input type="text" name="title" value="<?php echo htmlspecialchars($title); ?>" required>
+            </div>
+            <div class="image-upload-area">
+                <input type="file" name="banner_image" accept="image/*" onchange="previewImage(this,'previewBanner');">
+            </div>
+        </div>
+        <div class="sdg-flow-strip">
+            <?php foreach ($flow_colors as $flow_color): ?>
+                <div class="sdg-flow-color" style="background:<?php echo $flow_color; ?>;"></div>
+            <?php endforeach; ?>
+        </div>
+        <div class="sdg-box-main">
+            <aside class="sdg-sidebar">
+                <div class="sdg-left-card">
+                    <div class="left-card-title">Happenings</div>
+                    <ul class="happs-list">
+                        <?php foreach ($happenings as $h) echo "<li>".htmlspecialchars($h)."</li>"; ?>
+                    </ul>
+                </div>
+                <div class="sdg-left-card">
+                    <div class="left-card-title">Centurion Glimpses</div>
+                    <ul class="glimpses-list">
+                        <?php foreach ($glimpses as $g) echo "<li>".htmlspecialchars($g)."</li>"; ?>
+                    </ul>
+                    <div class="glimpses-img-wrap">
+                        <img class="glimpses-img" src="<?php echo htmlspecialchars($glimpses_img); ?>" alt="Centurion Glimpses">
+                    </div>
+                </div>
+            </aside>
+            <section class="sdg-content-main">
+                <div class="sdg-content-body" id="sectionsArea">
+                    <?php foreach ($sections as $idx=>$sec): ?>
+                    <div class="section-block-edit">
+                        <button type="button" class="remove-btn" title="Remove" onclick="removeSection(this)" <?php if(count($sections)==1) echo 'style="display:none"'; ?>>×</button>
+                        <div class="section-label">Section Heading (highlight):</div>
+                        <input type="text" name="section_heading[]" value="<?php echo htmlspecialchars($sec['heading']); ?>" maxlength="180" required>
+                        <div class="section-label">Section Content (non-highlight):</div>
+                        <textarea name="section_content[]" rows="7" required><?php echo htmlspecialchars($sec['content']); ?></textarea>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+                <button type="button" class="add-section-btn" onclick="addSection()">+ Add New Section</button>
+                <button class="btn-save" type="submit">Save Changes</button>
+            </section>
+        </div>
+    </form>
+    
+    <script>
+    function previewImage(input, id) {
+        var file = input.files[0];
+        if (file) {
+            var reader = new FileReader();
+            reader.onload = function(e) { document.getElementById(id).src = e.target.result; }
+            reader.readAsDataURL(file);
+        }
+    }
+    function addSection() {
+        var html = `
+        <div class="section-block-edit">
+            <button type="button" class="remove-btn" title="Remove" onclick="removeSection(this)">×</button>
+            <div class="section-label">Section Heading (highlight):</div>
+            <input type="text" name="section_heading[]" maxlength="180" required>
+            <div class="section-label">Section Content (non-highlight):</div>
+            <textarea name="section_content[]" rows="7" required></textarea>
+        </div>`;
+        document.getElementById('sectionsArea').insertAdjacentHTML('beforeend', html);
+        showRemoveBtns();
+    }
+    function removeSection(btn) {
+        var container = document.getElementById('sectionsArea');
+        if (container.children.length > 1) btn.parentElement.remove();
+        showRemoveBtns();
+    }
+    function showRemoveBtns() {
+        var btns = document.querySelectorAll('.section-block-edit .remove-btn');
+        if (btns.length === 1) btns[0].style.display = 'none';
+        else btns.forEach(b=>b.style.display='');
+    }
+    showRemoveBtns();
+    </script>
+    
+    <?php else: ?>
+    <!-- PUBLIC VIEW MODE -->
+    <div class="sdg-banner-block">
+        <img class="sdg-banner-img" src="<?php echo htmlspecialchars($banner_image); ?>" alt="SDG Banner">
+        <div class="sdg-banner-title">
+            Sustainable Development Goal <?php echo $sdg_number; ?>: <?php echo htmlspecialchars($title); ?>
+        </div>
+    </div>
+    <div class="sdg-flow-strip">
+        <?php foreach ($flow_colors as $flow_color): ?>
+            <div class="sdg-flow-color" style="background:<?php echo $flow_color; ?>;"></div>
+        <?php endforeach; ?>
+    </div>
+    <div class="sdg-box-main">
+        <aside class="sdg-sidebar">
+            <div class="sdg-left-card">
+                <div class="left-card-title">Happenings</div>
+                <ul class="happs-list">
+                    <?php foreach ($happenings as $h) echo "<li>".htmlspecialchars($h)."</li>"; ?>
+                </ul>
+            </div>
+            <div class="sdg-left-card">
+                <div class="left-card-title">Centurion Glimpses</div>
+                <ul class="glimpses-list">
+                    <?php foreach ($glimpses as $g) echo "<li>".htmlspecialchars($g)."</li>"; ?>
+                </ul>
+                <div class="glimpses-img-wrap">
+                    <img class="glimpses-img" src="<?php echo htmlspecialchars($glimpses_img); ?>" alt="Centurion Glimpses">
+                </div>
+            </div>
+        </aside>
+        <section class="sdg-content-main">
+            <div class="sdg-content-body">
+                <?php
+                echo (!empty($main_content))
+                    ? $main_content
+                    : "<p style='color:#999;'>No SDG-{$sdg_number} content set yet. Check back for updates.</p>";
+                ?>
+            </div>
+        </section>
+    </div>
+    <?php endif; ?>
+</div>
+<?php include_once("../includes/footer.php"); ?>

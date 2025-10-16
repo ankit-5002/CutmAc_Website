@@ -1,0 +1,570 @@
+<?php
+require_once("../config/db.php");
+$sdg_number = isset($_GET['no']) ? (int)$_GET['no'] : 1;
+$status_msg = "";
+
+// Fetch current SDG and parse any saved sections
+$stmt = $conn->prepare("SELECT * FROM sdg_pages WHERE sdg_number = ?");
+$stmt->execute([$sdg_number]);
+$sdg = $stmt->fetch(PDO::FETCH_ASSOC);
+
+$title = $sdg['title'] ?? '';
+$main_content = $sdg['main_content'] ?? '';
+$banner_image = (!empty($sdg['banner_image']) && file_exists("../public/images/".$sdg['banner_image']))
+    ? "../public/images/".$sdg['banner_image']
+    : "../public/images/default-banner.png";
+
+$sections = [];
+if ($main_content) {
+    // Parse saved blocks by <h2>...</h2><p>...</p>
+    $pattern = '/<h2>(.*?)<\/h2>\s*<p>(.*?)<\/p>/si';
+    if (preg_match_all($pattern, $main_content, $matches, PREG_SET_ORDER)) {
+        foreach ($matches as $match) {
+            $sections[] = ['heading' => trim($match[1]), 'content' => trim($match[1])];
+        }
+    }
+}
+if (empty($sections)) $sections = [['heading'=>'', 'content'=>'']];
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $title = $_POST['title'] ?? '';
+    $section_headings = $_POST['section_heading'] ?? [];
+    $section_contents = $_POST['section_content'] ?? [];
+    $section_html = '';
+
+    // Build HTML as <h2>heading</h2><p>content</p> for each section
+    foreach ($section_headings as $i => $heading) {
+        $h = trim($heading);
+        $p = trim($section_contents[$i] ?? '');
+        if ($h !== '' || $p !== '') {
+            $section_html .= "<h2>".htmlspecialchars($h)."</h2><p>".nl2br(htmlspecialchars($p))."</p>";
+        }
+    }
+
+    // Banner upload
+    $img_field = $img_val = "";
+    if (!empty($_FILES['banner_image']['name'])) {
+        $img_name = "banner_{$sdg_number}_" . basename($_FILES['banner_image']['name']);
+        $target = "../public/images/" . $img_name;
+        if (move_uploaded_file($_FILES['banner_image']['tmp_name'], $target)) {
+            $img_field = ", banner_image=?";
+            $img_val = $img_name;
+            $banner_image = $target;
+        } else {
+            $status_msg = "<div class='alert error'>Image upload failed.</div>";
+        }
+    }
+    // Upsert to DB
+    $stmt = $conn->prepare("SELECT id FROM sdg_pages WHERE sdg_number=?");
+    $stmt->execute([$sdg_number]);
+    $curr = $stmt->fetch();
+    if ($curr) {
+        if ($img_field) {
+            $conn->prepare("UPDATE sdg_pages SET title=?, main_content=? $img_field WHERE sdg_number=?")
+                ->execute([$title, $section_html, $img_val, $sdg_number]);
+        } else {
+            $conn->prepare("UPDATE sdg_pages SET title=?, main_content=? WHERE sdg_number=?")
+                ->execute([$title, $section_html, $sdg_number]);
+        }
+        $status_msg = "<div class='alert success'>Updated successfully!</div>";
+    } else {
+        $fields = "sdg_number, title, main_content" . ($img_field ? ", banner_image" : "");
+        $vals =      "?, ?, ?" . ($img_field ? ", ?" : "");
+        $exec = [$sdg_number, $title, $section_html];
+        if ($img_field) $exec[] = $img_val;
+        $conn->prepare("INSERT INTO sdg_pages ($fields) VALUES ($vals)")
+            ->execute($exec);
+        $status_msg = "<div class='alert success'>SDG created!</div>";
+    }
+    // Reload after save
+    $stmt = $conn->prepare("SELECT * FROM sdg_pages WHERE sdg_number=?");
+    $stmt->execute([$sdg_number]);
+    $sdg = $stmt->fetch(PDO::FETCH_ASSOC);
+    $banner_image = (!empty($sdg['banner_image']) && file_exists("../public/images/".$sdg['banner_image']))
+        ? "../public/images/".$sdg['banner_image'] : "../public/images/default-banner.png";
+    // Reparse
+    $sections = [];
+    if ($sdg['main_content']) {
+        if (preg_match_all('/<h2>(.*?)<\/h2>\s*<p>(.*?)<\/p>/si', $sdg['main_content'], $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $match) {
+                $sections[] = ['heading'=>trim($match[1]), 'content'=>trim(strip_tags($match[1], '<br>'))];
+            }
+        }
+    }
+    if (empty($sections)) $sections = [['heading'=>'', 'content'=>'']];
+}
+?>
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Edit SDG-<?php echo $sdg_number; ?> | Section Builder</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>
+        body { background: #f6f8fa; font-family: 'Segoe UI',Tahoma,Verdana,sans-serif; margin:0; }
+        .admin-area { max-width:680px; margin:50px auto 60px; background:#fff; box-shadow:0 3px 30px #a18dcc0d; border-radius:14px; padding:32px 26px; }
+        h1 { color: #8e4d8e; font-size:1.5rem; margin-bottom:22px;}
+        .alert {padding: 10px 18px; margin-bottom: 17px; border-radius: 7px;}
+        .success {background:#d4ecdc; color:#175145;}
+        .error   {background:#ffe1e7; color:#ae294d;}
+        label {font-size:1.02rem; margin-bottom:7px; display:block; font-weight:500;}
+        input[type="text"], textarea {
+            width:100%; padding:11px 13px; border-radius:6px; border:1.2px solid #ccc;
+            margin-bottom:10px; font-size:1rem; background: #fbf8fc;
+        }
+        textarea {resize:vertical;}
+        .section-block {
+            border:1.3px solid #efdefc;
+            background:#fcfaff; border-radius:8px; margin-bottom:20px; padding:15px 14px 8px 14px; position:relative;
+            box-shadow:0 1px 8px #a183dc10;
+        }
+        .remove-btn {
+            color:#8e4d8e; background:transparent; border:none; font-size:24px; font-weight:700; position:absolute; right:13px; top:7px; cursor:pointer;
+        }
+        .remove-btn:hover {color:#e02e79;text-shadow:0 2px 7px #e5dafb;}
+        .add-section-btn {
+            display:block;margin:19px 0 13px 0; padding:12px 23px;font-weight:600;
+            background:#784ab5; color:#fff; border:none; border-radius:6px; font-size:1.07rem; cursor:pointer;transition:.18s;}
+        .add-section-btn:hover { background:#bc9de2; color:#472068;}
+        .image-upload-area {background: #fcf9ff; border-radius:10px; padding:20px; margin-bottom:22px;}
+        .img-preview { margin-bottom:13px; text-align:center;}
+        .img-preview img { max-width:90%; max-height:160px; border-radius:10px; box-shadow:0 2px 14px #743c8c18;}
+        .btn-save { background: #8e4d8e; color: #fff; border:none; border-radius:7px; padding:15px 35px; margin-top:19px;
+            font-size:1.14rem; font-weight:600; cursor:pointer;}
+        .btn-save:hover { background: #5b255e;}
+        .section-label {margin-top:10px; margin-bottom:2px; color:#644086;font-weight:500;}
+    </style>
+</head>
+<body>
+<div class="admin-area">
+    <h1>Edit SDG-<?php echo $sdg_number; ?></h1>
+    <?php echo $status_msg; ?>
+    <form method="POST" enctype="multipart/form-data" id="sdgSectionForm">
+        <label>Title:
+            <input type="text" name="title" required value="<?php echo htmlspecialchars($title); ?>">
+        </label>
+        <div class="image-upload-area">
+            <label>Banner Image (top SDG image):</label>
+            <div class="img-preview">
+                <img id="previewBanner" src="<?php echo htmlspecialchars($banner_image); ?>" alt="Banner Preview">
+            </div>
+            <input type="file" name="banner_image" accept="image/*" onchange="previewImage(this,'previewBanner');">
+        </div>
+        <div id="sectionsArea">
+            <?php foreach($sections as $idx=>$sec): ?>
+            <div class="section-block">
+                <button type="button" class="remove-btn" title="Remove" onclick="removeSection(this)" <?php if(count($sections)==1) echo 'style="display:none"'; ?>>×</button>
+                <div class="section-label">Section Heading (highlight):</div>
+                <input type="text" name="section_heading[]" value="<?php echo htmlspecialchars($sec['heading']) ?>" required maxlength="140">
+                <div class="section-label">Section Content (non-highlight):</div>
+                <textarea name="section_content[]" rows="4" required><?php echo htmlspecialchars($sec['content']) ?></textarea>
+            </div>
+            <?php endforeach; ?>
+        </div>
+        <button type="button" class="add-section-btn" onclick="addSection()">+ Add Section</button>
+        <button class="btn-save" type="submit">Save Changes</button>
+    </form>
+</div>
+<script>
+function previewImage(input, id) {
+    var file = input.files[0];
+    if (file) {
+        var reader = new FileReader();
+        reader.onload = function(e) {
+            document.getElementById(id).src = e.target.result;
+        }
+        reader.readAsDataURL(file);
+    }
+}
+
+// Template for a section block (JS, not echoed here!)
+function addSection() {
+    var html = `
+    <div class="section-block">
+        <button type="button" class="remove-btn" title="Remove" onclick="removeSection(this)">×</button>
+        <div class="section-label">Section Heading (highlight):</div>
+        <input type="text" name="section_heading[]" required maxlength="140">
+        <div class="section-label">Section Content (non-highlight):</div>
+        <textarea name="section_content[]" rows="4" required></textarea>
+    </div>`;
+    document.getElementById('sectionsArea').insertAdjacentHTML('beforeend', html);
+    showAllRemoveBtns();
+}
+
+function removeSection(btn) {
+    var container = document.getElementById('sectionsArea');
+    if (container.children.length > 1) btn.parentElement.remove();
+    showAllRemoveBtns();
+}
+function showAllRemoveBtns() {
+    // Only hide remove ("×") if only one block remains:
+    var areas = document.querySelectorAll('.section-block .remove-btn');
+    if (areas.length === 1) areas[0].style.display = 'none';
+    else areas.forEach(b=>b.style.display='');
+}
+showAllRemoveBtns();
+</script>
+</body>
+</html>
+
+
+<?php
+// admin/sdg1.php
+require_once("../config/db.php");
+
+// ---- SETTINGS ----
+$sdg_number = 1;
+
+// ---- FETCH SDG ----
+$stmt = $conn->prepare("SELECT * FROM sdg_pages WHERE sdg_number = ?");
+$stmt->execute([$sdg_number]);
+$sdg = $stmt->fetch(PDO::FETCH_ASSOC);
+
+$title = $sdg['title'] ?? 'No Poverty';
+$banner_dbname = $sdg['banner_image'] ?? "";
+$banner_fs_path = "../public/images/" . $banner_dbname;
+$banner_image = (!empty($banner_dbname) && is_file($banner_fs_path))
+    ? "/cutmodish/public/images/" . $banner_dbname
+    : "/cutmodish/public/images/default-banner.png";
+
+$main_content = $sdg['main_content'] ?? "";
+
+// ---- PUBLIC SIDEBAR DATA (READ-ONLY) ----
+$happenings = [
+    "News", "Goal Setting", "Image Gallery", "Video Gallery", "Events Calendar",
+    "Newsletter", "Leaflet", "Media Book", "Our Latest News"
+];
+$glimpses = [
+    "8 Campuses in Odisha", "100 Skill Courses/Centers of Excellence",
+    "20 Outreach Centers in Rural Area", "27 Industry Sponsored Labs",
+    "2,000 Teaching & Non Teaching Staff", "8 Focused SDG", "20+ Patents", "20,000+ Students"
+];
+$glimpses_img = "/cutmodish/public/images/glimpses-group.png";
+
+$flow_colors = ["#b8698d","#d36a67","#c6b171","#e88451","#8db368"];
+
+// ---- UTIL: parse sections (from stored HTML) into plain text ----
+function parse_sections_from_html($html) {
+    $out = [];
+    if ($html && preg_match_all('/<h2>(.*?)<\/h2>\s*<p>(.*?)<\/p>/si', $html, $m, PREG_SET_ORDER)) {
+        foreach ($m as $match) {
+            $heading = trim(strip_tags($match[1]));
+            // Convert <br> back to newlines and strip tags
+            $content_html = $match[2];
+            $content_html = preg_replace('/<br\s*\/?>/i', "\n", $content_html);
+            $content = trim(strip_tags($content_html));
+            $out[] = ['heading'=>$heading, 'content'=>$content];
+        }
+    }
+    if (empty($out)) $out = [['heading'=>'', 'content'=>'']];
+    return $out;
+}
+
+$sections = parse_sections_from_html($main_content);
+
+// ---- HANDLE SAVE ----
+$status_msg = "";
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_changes'])) {
+
+    // 1) Title
+    $title = trim($_POST['title'] ?? '');
+
+    // 2) Sections as plain text -> compose safe HTML
+    $heads = $_POST['section_heading'] ?? [];
+    $conts = $_POST['section_content'] ?? [];
+    $section_html = "";
+    $count = max(count($heads), count($conts));
+    for ($i=0; $i<$count; $i++) {
+        $h = isset($heads[$i]) ? trim($heads[$i]) : '';
+        $c = isset($conts[$i]) ? trim($conts[$i]) : '';
+        if ($h !== '' || $c !== '') {
+            // Escape & keep plain text; convert newlines in content to <br>
+            $safe_h = htmlspecialchars($h, ENT_QUOTES, 'UTF-8');
+            $safe_c = nl2br(htmlspecialchars($c, ENT_QUOTES, 'UTF-8'));
+            $section_html .= "<h2>{$safe_h}</h2><p>{$safe_c}</p>";
+        }
+    }
+
+    // 3) Banner (optional)
+    $new_banner_name = $banner_dbname;
+    if (!empty($_FILES['banner_image']['name']) && is_uploaded_file($_FILES['banner_image']['tmp_name'])) {
+        $ext = pathinfo($_FILES['banner_image']['name'], PATHINFO_EXTENSION);
+        $safe_ext = preg_replace('/[^a-zA-Z0-9]/', '', $ext);
+        $file_base = "banner_{$sdg_number}_" . time();
+        $new_name = $file_base . ($safe_ext ? ".".$safe_ext : "");
+        $target = "../public/images/" . $new_name;
+
+        if (move_uploaded_file($_FILES['banner_image']['tmp_name'], $target)) {
+            $new_banner_name = $new_name;
+            $banner_image = "/cutmodish/public/images/" . $new_name;
+        } else {
+            $status_msg = "<div class='alert error'>Image upload failed.</div>";
+        }
+    }
+
+    // 4) Upsert
+    $exists_stmt = $conn->prepare("SELECT id FROM sdg_pages WHERE sdg_number = ?");
+    $exists_stmt->execute([$sdg_number]);
+    $exists = $exists_stmt->fetchColumn();
+
+    if ($exists) {
+        $q = "UPDATE sdg_pages SET title=?, main_content=?, banner_image=? WHERE sdg_number=?";
+        $ok = $conn->prepare($q)->execute([$title, $section_html, $new_banner_name, $sdg_number]);
+    } else {
+        $q = "INSERT INTO sdg_pages (sdg_number, title, main_content, banner_image) VALUES (?, ?, ?, ?)";
+        $ok = $conn->prepare($q)->execute([$sdg_number, $title, $section_html, $new_banner_name]);
+    }
+
+    if ($ok) {
+        $status_msg = "<div class='alert success'>Saved successfully.</div>";
+        // Refresh sections from what we just built
+        $sections = parse_sections_from_html($section_html);
+    } else {
+        $status_msg = "<div class='alert error'>Save failed. Please try again.</div>";
+    }
+}
+?>
+<?php include_once("../includes/header.php"); ?>
+<style>
+/* Base (same as public) */
+body { background:#fcfcfe; }
+.sdg-main-wrap { max-width:1280px; margin:40px auto 45px; }
+.sdg-banner-block { border-radius:14px 14px 0 0; overflow:hidden; position:relative; }
+.sdg-banner-img { width:100%; height:170px; object-fit:cover; filter: brightness(0.80) saturate(0.98); }
+.sdg-banner-title { position:absolute; left:0; right:0; top:50px; color:#fff; font-size:2.3rem; font-weight:700; text-align:center; text-shadow:0 4px 36px #54338dcc, 1.5px 1.5px 1px #3e2856; }
+.sdg-flow-strip { display:flex; width:100%; height:16px; }
+.sdg-flow-color { flex:1; }
+.sdg-box-main { display:flex; background:#fff; border-radius:0 0 14px 14px; box-shadow:0 6px 38px #996db81c; }
+@media (max-width:900px){ .sdg-box-main{flex-direction:column;} }
+.sdg-sidebar { flex:0 0 291px; max-width:291px; background:transparent; padding:24px 0 24px 18px; }
+.sdg-left-card { background:#ebe3fa; border-radius:9px; margin-bottom:21px; box-shadow:0 2px 12px #9d7cd90e; padding:18px 17px 20px 22px; }
+.happs-list, .glimpses-list { margin:0 0 0 8px; padding:0; }
+.happs-list li, .glimpses-list li { margin-bottom:8.5px; font-size:1.03rem; }
+.left-card-title { font-weight:700; color:#7748a6; font-size:1.1rem; margin-bottom:10px; }
+.glimpses-img-wrap { text-align:center; margin:18px 0 0 0; }
+.glimpses-img { max-width:96%; border-radius:8px; box-shadow:0 2px 12px #a576a819; }
+.sdg-content-main { flex:1; padding:34px 35px 30px 44px; min-width:0; }
+@media (max-width:900px){ .sdg-sidebar{max-width:100%;padding:19px 8vw;} .sdg-content-main{padding:20px 4vw;} }
+.sdg-content-body { margin-top:8px; font-size:1.09rem; line-height:1.77; }
+.sdg-content-body h2, .sdg-content-body h3 { color:#702BA4; margin-top:22px; }
+.sdg-content-body a { color:#7c41c3; }
+
+/* Admin inline-edit UI (appears in same places) */
+.edit-toggle { position:absolute; top:12px; right:18px; display:flex; gap:8px; }
+.btn { border:none; border-radius:8px; padding:9px 14px; font-weight:600; cursor:pointer; box-shadow:0 2px 10px #00000014; }
+.btn-edit { background:#7e48be; color:#fff; }
+.btn-cancel { background:#f1f0fa; color:#4b2a6d; display:none; }
+.btn-save { background:#8e4d8e; color:#fff; display:none; }
+.btn:hover { filter:brightness(1.05); }
+
+.inline-input {
+  background:rgba(255,255,255,.25);
+  color:#2c1740;
+  border:1px solid #e7dffc;
+  border-radius:8px;
+  font-weight:700;
+  font-size:1.05rem;
+  padding:6px 10px;
+  min-width:60%;
+  outline:none;
+  text-align:center;
+}
+.banner-file {
+  position:absolute; right:18px; top:58px; background:#ffffffd9; border:1px dashed #c8b8ea;
+  border-radius:10px; padding:8px 10px; display:none;
+}
+
+.section-edit {
+  border:1.1px solid #ded5ee; background:#fefcff; border-radius:10px; margin-bottom:18px; padding:16px 14px 14px 14px; position:relative; display:none;
+}
+.section-edit label { display:block; color:#644086; font-weight:600; margin-bottom:7px; }
+.section-edit input[type="text"], .section-edit textarea {
+  width:100%; padding:10px 12px; border-radius:8px; border:1.2px solid #d5c8ee; font-size:1rem; background:#fbf8fc;
+}
+.section-edit textarea { resize:vertical; min-height:120px; }
+.remove-btn {
+  color:#8e4d8e; background:transparent; border:none; font-size:22px; font-weight:700; position:absolute; right:10px; top:8px; cursor:pointer;
+}
+.remove-btn:hover { color:#e02e79; text-shadow:0 2px 7px #e5dafb; }
+.add-section-btn { display:none; margin:8px 0 5px 0; padding:10px 16px; background:#7e48be; color:#fff; border:none; border-radius:8px; font-size:1rem; cursor:pointer; font-weight:600; }
+.preview-note { color:#7a6a98; font-size:.92rem; margin-top:6px; display:none; }
+</style>
+
+<div class="sdg-main-wrap">
+  <?php if (!empty($status_msg)) echo $status_msg; ?>
+
+  <!-- Banner with Edit buttons -->
+  <div class="sdg-banner-block">
+      <img class="sdg-banner-img" id="bannerImg" src="<?php echo htmlspecialchars($banner_image); ?>" alt="SDG Banner">
+      <div class="sdg-banner-title" id="bannerTitleView">
+          Sustainable Development Goal 1: <?php echo htmlspecialchars($title); ?>
+      </div>
+
+      <!-- Inline title input appears over same place in edit mode -->
+      <div class="sdg-banner-title" id="bannerTitleEdit" style="display:none;">
+          <input class="inline-input" type="text" name="title_fake" id="titleInput" value="<?php echo htmlspecialchars($title); ?>" maxlength="180">
+      </div>
+
+      <div class="edit-toggle">
+          <button class="btn btn-edit" id="btnEdit" type="button" onclick="enterEdit()">✎ Edit</button>
+          <button class="btn btn-cancel" id="btnCancel" type="button" onclick="cancelEdit()">Cancel</button>
+          <button class="btn btn-save" id="btnSave" type="button" onclick="saveForm()">Save</button>
+      </div>
+
+      <div class="banner-file" id="bannerFileWrap">
+          <label style="font-weight:700;display:block;margin-bottom:6px;">Change Banner</label>
+          <input type="file" id="bannerFile" name="banner_image" accept="image/*" form="sdgForm" onchange="previewBanner(this)">
+          <div class="preview-note" id="bannerNote">Preview updated (not saved yet)</div>
+      </div>
+  </div>
+
+  <!-- Flow strip -->
+  <div class="sdg-flow-strip">
+      <?php foreach ($flow_colors as $flow_color): ?>
+          <div class="sdg-flow-color" style="background:<?php echo $flow_color; ?>;"></div>
+      <?php endforeach; ?>
+  </div>
+
+  <div class="sdg-box-main">
+      <!-- Sidebar (READ-ONLY, same as public) -->
+      <aside class="sdg-sidebar">
+          <div class="sdg-left-card">
+              <div class="left-card-title">Happenings</div>
+              <ul class="happs-list">
+                  <?php foreach ($happenings as $h) echo "<li>".htmlspecialchars($h)."</li>"; ?>
+              </ul>
+          </div>
+          <div class="sdg-left-card">
+              <div class="left-card-title">Centurion Glimpses</div>
+              <ul class="glimpses-list">
+                  <?php foreach ($glimpses as $g) echo "<li>".htmlspecialchars($g)."</li>"; ?>
+              </ul>
+              <div class="glimpses-img-wrap">
+                  <img class="glimpses-img" src="<?php echo htmlspecialchars($glimpses_img); ?>" alt="Centurion Glimpses">
+              </div>
+          </div>
+      </aside>
+
+      <!-- Main SDG content area -->
+      <section class="sdg-content-main">
+          <!-- VIEW MODE -->
+          <div class="sdg-content-body" id="contentView">
+              <?php
+                echo (!empty($main_content))
+                    ? $main_content
+                    : "<p style='color:#999;'>No SDG-1 content set yet. Check back for updates.</p>";
+              ?>
+          </div>
+
+          <!-- EDIT MODE: plain text fields for same sections, in same place -->
+          <div id="sectionsArea" style="display:none;">
+              <?php foreach ($sections as $idx => $sec): ?>
+              <div class="section-edit">
+                  <button type="button" class="remove-btn" onclick="removeSection(this)" title="Remove">×</button>
+                  <label>Section Heading:</label>
+                  <input type="text" name="section_heading[]" value="<?php echo htmlspecialchars($sec['heading']); ?>" maxlength="180">
+                  <label>Section Content (plain text):</label>
+                  <textarea name="section_content[]" rows="7"><?php echo htmlspecialchars($sec['content']); ?></textarea>
+              </div>
+              <?php endforeach; ?>
+          </div>
+
+          <button type="button" class="add-section-btn" id="btnAddSection" onclick="addSection()">+ Add Section</button>
+      </section>
+  </div>
+
+  <!-- Hidden form used for submit -->
+  <form id="sdgForm" method="POST" enctype="multipart/form-data" style="display:none;">
+      <input type="hidden" name="save_changes" value="1">
+      <input type="hidden" name="title" id="titleHidden" value="<?php echo htmlspecialchars($title); ?>">
+      <!-- Section inputs live inside #sectionsArea already -->
+  </form>
+</div>
+
+<script>
+let inEdit = false;
+
+function enterEdit(){
+  inEdit = true;
+  // Title
+  document.getElementById('bannerTitleView').style.display='none';
+  document.getElementById('bannerTitleEdit').style.display='block';
+  // Buttons
+  document.getElementById('btnEdit').style.display='none';
+  document.getElementById('btnCancel').style.display='inline-block';
+  document.getElementById('btnSave').style.display='inline-block';
+  // Banner chooser
+  document.getElementById('bannerFileWrap').style.display='block';
+  // Sections UI
+  document.getElementById('contentView').style.display='none';
+  document.getElementById('sectionsArea').style.display='block';
+  document.getElementById('btnAddSection').style.display='inline-block';
+  // Show each section block
+  Array.from(document.querySelectorAll('.section-edit')).forEach(el => el.style.display='block');
+  showRemoveBtns();
+}
+
+function cancelEdit(){
+  // Simple page reload to discard changes
+  window.location.reload();
+}
+
+function saveForm(){
+  // Push current title from inline input into hidden form field
+  const titleVal = (document.getElementById('titleInput').value || '').trim();
+  document.getElementById('titleHidden').value = titleVal;
+
+  // Move all section fields into the hidden form (if not already part of it)
+  const form = document.getElementById('sdgForm');
+  document.querySelectorAll('#sectionsArea input[name="section_heading[]"], #sectionsArea textarea[name="section_content[]"]').forEach(el=>{
+    if (!el.form) form.appendChild(el.cloneNode(true)); // append a clone to form
+  });
+
+  // Also append the banner file input (it already has form="sdgForm" via attribute in HTML)
+  document.getElementById('sdgForm').submit();
+}
+
+function previewBanner(input){
+  const file = input.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e){
+    document.getElementById('bannerImg').src = e.target.result;
+    document.getElementById('bannerNote').style.display='block';
+  };
+  reader.readAsDataURL(file);
+}
+
+function addSection(){
+  const html = `
+    <div class="section-edit">
+      <button type="button" class="remove-btn" onclick="removeSection(this)" title="Remove">×</button>
+      <label>Section Heading:</label>
+      <input type="text" name="section_heading[]" maxlength="180">
+      <label>Section Content (plain text):</label>
+      <textarea name="section_content[]" rows="7"></textarea>
+    </div>
+  `;
+  document.getElementById('sectionsArea').insertAdjacentHTML('beforeend', html);
+  showRemoveBtns();
+}
+
+function removeSection(btn){
+  const container = document.getElementById('sectionsArea');
+  if (container.children.length > 1) {
+    btn.parentElement.remove();
+    showRemoveBtns();
+  }
+}
+
+function showRemoveBtns(){
+  const blocks = document.querySelectorAll('#sectionsArea .section-edit');
+  const btns = document.querySelectorAll('#sectionsArea .section-edit .remove-btn');
+  if (blocks.length <= 1) {
+    btns.forEach(b=>b.style.display='none');
+  } else {
+    btns.forEach(b=>b.style.display='');
+  }
+}
+</script>
+<?php include_once("../includes/footer.php"); ?>
